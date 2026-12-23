@@ -1,0 +1,39 @@
+name: daily-screener
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 10 * * 1-5"   # 台灣時間週一至週五 18:17
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance pandas requests
+      - uses: actions/cache/restore@v6
+        with:
+          path: twse_cache
+          key: twse-${{ github.run_id }}
+          restore-keys: twse-
+      - run: python -u tw_screener.py
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: twse_cache
+          key: twse-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: mkdir site && cp result.html site/index.html && cp manifest.json icon-192.png icon-512.png site/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
