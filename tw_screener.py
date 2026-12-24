@@ -1,6 +1,5 @@
 """台股地板/天花板選股工具。安裝: pip install yfinance pandas requests  執行: python tw_screener.py"""
 import json, re, ssl, time, webbrowser, urllib.request
-from datetime import date, timedelta
 from pathlib import Path
 import pandas as pd
 
@@ -21,42 +20,6 @@ def official_list():
             if is_etf(code) or (len(code) == 4 and code.isdigit() and code[0] != "0"):  # 普通股與ETF
                 out[code + suffix] = (code, row[name_key].strip())
     return out
-
-def twse_history():
-    """上市股票改抓證交所每日收盤行情; 每天存一個快取檔, 中斷後重跑會接著抓。"""
-    cache = Path(__file__).with_name("twse_cache"); cache.mkdir(exist_ok=True)
-    today = date.today()
-    records = []
-    for day in pd.bdate_range(today - timedelta(days=5 * 365), today):
-        key = day.strftime("%Y%m%d"); f = cache / (key + ".json")
-        if f.exists():
-            rows = json.loads(f.read_text(encoding="utf-8"))
-        else:
-            print("抓取證交所", key)
-            url = ("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
-                   f"?date={key}&type=ALLBUT0999&response=json")
-            js = get_json(url)
-            time.sleep(4)  # 抓太快會被證交所暫時封鎖
-            if js.get("stat") == "OK":
-                t = next(t for t in js["tables"] if "證券代號" in t.get("fields", []) and "收盤價" in t["fields"])
-                c, v, p = (t["fields"].index(n) for n in ("證券代號", "成交股數", "收盤價"))
-                rows = [[r[c].strip(), num(r[p]), num(r[v])] for r in t["data"]]
-            elif "沒有符合" in js.get("stat", ""):
-                rows = []  # 休市
-                if day.date() >= today:
-                    continue  # 今天資料可能還沒公布, 不快取
-            else:
-                raise SystemExit(f"證交所回應異常: {js.get('stat')}。請過一陣子再執行。")
-            f.write_text(json.dumps(rows), encoding="utf-8")
-        records += [(day, code, close, vol) for code, close, vol in rows]
-    df = pd.DataFrame(records, columns=["Date", "code", "Close", "Volume"])
-    return {code: g.set_index("Date") for code, g in df.groupby("code")}
-
-def num(x):
-    try:
-        return float(x.replace(",", ""))
-    except ValueError:
-        return None  # "--" 代表當天沒成交
 
 def get_json(url):
     ctx = ssl.create_default_context()
@@ -98,7 +61,24 @@ def analyze(df):
     up, down = pos.quantile(0.95), neg.quantile(0.05)
     mid, sd = ma.iloc[-1], close.iloc[-20:].std(ddof=0)
     upper, lower = mid + 2 * sd, mid - 2 * sd  # 布林通道(20日, 2倍標準差)
+    levels = {}
+    for n in (20, 60):
+        m = close.rolling(n).mean()
+        b = ((close - m) / m).dropna()
+        h = b.iloc[:-1]
+        for q in (95, 96, 97):  # 正、負偏離分開, 各取絕對值由小到大的第 q 百分位
+            hi = h[h > 0].quantile(q / 100)
+            lo = h[h < 0].abs().quantile(q / 100)
+            if pd.isna(hi) or pd.isna(lo):
+                return None
+            levels[f"{n}_{q}"] = [round(float(b.iloc[-1]) * 100, 2),
+                                  round(float(m.iloc[-1] * (1 + hi)), 2),
+                                  round(float(m.iloc[-1] * (1 - lo)), 2)]
     return {
+        "lv": levels,
+        "pos": round(float((close.iloc[-1] - mid) / (2 * sd) * 10), 1) if sd > 0 else 0.0,
+        "maUp": bool(ma.iloc[-1] > ma.iloc[-2]),
+        "limitDown": bool(close.iloc[-1] / close.iloc[-2] - 1 <= -0.095),
         "upper": round(float(upper), 2),
         "lower": round(float(lower), 2),
         "pb": round(float((close.iloc[-1] - lower) / (upper - lower)), 2) if sd > 0 else 0.5,
@@ -121,20 +101,24 @@ td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:now
 <h2>台股地板/天花板選股</h2><p id="info"></p>
 <label>類別 <select id="kind"><option value="stock">個股</option><option value="etf">ETF</option>
 <option value="all">全部</option></select></label>
+<label>均線 <select id="ma"><option value="20">月線(20日)</option><option value="60">季線(60日)</option></select></label>
+<label>門檻百分位 <select id="q"><option>95</option><option>96</option><option>97</option></select></label>
 <label>價位 <select id="mode"><option value="floor">地板股(收盤≤地板價)</option>
-<option value="ceil">天花板股(收盤≥天花板價)</option><option value="all">不限</option></select></label>
+<option value="ceil">天花板股(收盤≥天花板價)</option><option value="near">月線向上且位階0~5</option><option value="all">不限</option></select></label>
+<label><input type="checkbox" id="noDrop" checked>排除跌停</label>
 <label>布林通道 <select id="bb"><option value="">不限</option><option value="low">收盤≤下軌</option>
 <option value="up">收盤≥上軌</option></select></label>
 <label><input type="checkbox" id="useVol" checked>放大量 ≥ <input type="number" id="ratio" value="2" step="0.1"> 倍</label>
 <label><input type="checkbox" id="liq" checked>排除股價5元以下、5日均量500張以下</label>
 <div class="w"><table><thead><tr></tr></thead><tbody></tbody></table></div>
 <script>const D=__DATA__;
-const C=[["code","代號"],["name","名稱"],["close","收盤"],["bias","月線乖離%"],["floor","地板價"],["ceil","天花板價"],["upper","布林上軌"],["lower","布林下軌"],["pb","%b"],["bw","帶寬%"],["ratio","量比"],["lots","5日均量(張)"]];
+const C=[["code","代號"],["name","名稱"],["close","收盤"],["bias","均線乖離%"],["pos","布林位階"],["floor","地板價"],["ceil","天花板價"],["upper","布林上軌"],["lower","布林下軌"],["pb","%b"],["bw","帶寬%"],["ratio","量比"],["lots","5日均量(張)"]];
 const L=[["玩股網","https://www.wantgoo.com/stock/"],["鉅亨","https://www.cnyes.com/twstock/"],["股市爆料","https://www.cmoney.tw/forum/stock/"]];
 let key="ratio",dir=-1;const $=i=>document.getElementById(i);
 function draw(){const m=$("mode").value,r=+$("ratio").value;
 const k=$("kind").value;
-const a=D.filter(s=>(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:s.close>=s.ceil))&&($("bb").value!="low"||s.close<=s.lower)&&($("bb").value!="up"||s.close>=s.upper)&&(!$("useVol").checked||s.ratio>=r)&&(!$("liq").checked||(s.close>5&&s.lots>500)));
+const lv=$("ma").value+"_"+$("q").value;D.forEach(s=>[s.bias,s.ceil,s.floor]=s.lv[lv]);
+const a=D.filter(s=>(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:m=="ceil"?s.close>=s.ceil:s.maUp&&s.pos>=0&&s.pos<=5))&&(!$("noDrop").checked||!s.limitDown)&&($("bb").value!="low"||s.close<=s.lower)&&($("bb").value!="up"||s.close>=s.upper)&&(!$("useVol").checked||s.ratio>=r)&&(!$("liq").checked||(s.close>5&&s.lots>500)));
 a.sort((x,y)=>(x[key]>y[key]?1:x[key]<y[key]?-1:0)*dir);
 $("info").textContent="資料日期 "+(D[0]?D[0].date:"-")+",符合 "+a.length+" 檔(共分析 "+D.length+" 檔)";
 document.querySelector("tbody").innerHTML=a.map(s=>"<tr>"+C.map(c=>"<td>"+s[c[0]]+"</td>").join("")+"<td>"+L.map(l=>'<a target="_blank" href="'+l[1]+s.code+'">'+l[0]+"</a>").join(" ")+"</td></tr>").join("");}
@@ -149,18 +133,7 @@ def main():
         keep = set(re.findall(r"\d{4}", watch.read_text(encoding="utf-8-sig")))
         stocks = {t: v for t, v in stocks.items() if v[0] in keep or is_etf(v[0])}
     rows = []
-    try:
-        listed = twse_history()
-    except (OSError, SystemExit) as e:
-        print("證交所歷史資料抓不到, 上市股票改用 Yahoo:", e)
-        listed = {}
-    for t, (code, name) in stocks.items():
-        if t.endswith(".TW") and not is_etf(code) and code in listed:
-            r = analyze(listed[code])
-            if r:
-                rows.append({"code": code, "name": name, "etf": False, **r})
-    tickers = [t for t in stocks  # 上櫃、ETF, 以及證交所抓不到時的上市股票
-               if t.endswith(".TWO") or is_etf(stocks[t][0]) or not listed]
+    tickers = list(stocks)
     for i in range(0, len(tickers), 100):
         batch = tickers[i:i + 100]
         print(f"下載中 {i + len(batch)}/{len(tickers)}")
