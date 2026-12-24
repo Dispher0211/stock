@@ -88,6 +88,59 @@ def disposals(codes, latest):
             failed.append(market)
     return status, failed
 
+FIRST_YEAR = date.today().year - 5  # 檢查最近 5 個完整年度
+YEARS = range(FIRST_YEAR, FIRST_YEAR + 5)
+
+def pays_dividend(df):
+    d = df["Dividends"] if "Dividends" in df else pd.Series(dtype=float)
+    return set(YEARS) <= set(d[d > 0].index.year)
+
+def finmind(dataset, code):
+    url = ("https://api.finmindtrade.com/api/v4/data"
+           f"?dataset={dataset}&data_id={code}&start_date={FIRST_YEAR}-01-01")
+    return get_json(url)["data"]
+
+def check_finance(code):
+    """每年 EPS>0 且營業現金流>0; 資料不足回傳『❔資料不足』"""
+    eps, cash = {}, {}
+    for r in finmind("TaiwanStockFinancialStatements", code):
+        if r["type"] == "EPS":
+            eps.setdefault(int(r["date"][:4]), {})[r["date"]] = r["value"]  # 單季
+    for r in finmind("TaiwanStockCashFlowsStatement", code):
+        if r["type"] in ("CashFlowsFromOperatingActivities", "NetCashInflowFromOperatingActivities"):
+            if r["date"][5:] == "12-31":  # 累計值, 年底即全年
+                cash[int(r["date"][:4])] = r["value"]
+    if any(len(eps.get(y, {})) < 4 or y not in cash for y in YEARS):
+        return "❔資料不足"
+    if any(sum(eps[y].values()) <= 0 for y in YEARS):
+        return "❌虧損"
+    return "✅" if all(cash[y] > 0 for y in YEARS) else "❌現金流"
+
+def add_health(rows, limit=140):
+    """免費版每小時 300 次, 每檔 2 次, 所以分批抓並存快取"""
+    cache = Path(__file__).with_name("twse_cache"); cache.mkdir(exist_ok=True)
+    used, stop, today = 0, False, date.today()
+    for r in sorted(rows, key=lambda r: -r["close"] * r["lots"]):  # 成交值大的先查
+        paid = r.pop("paid")
+        if r["etf"]:
+            r["f"] = "—"; continue
+        if not paid:
+            r["f"] = "❌配息"; continue
+        f = cache / f"fund_{r['code']}.json"
+        old = json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+        if old and old["year"] == FIRST_YEAR and (today - date.fromisoformat(old["at"])).days < 90:
+            r["f"] = old["f"]; continue
+        r["f"] = "❔待查"
+        if stop or used >= limit:
+            continue
+        try:
+            r["f"] = check_finance(r["code"]); used += 1
+            f.write_text(json.dumps({"f": r["f"], "at": str(today), "year": FIRST_YEAR}), encoding="utf-8")
+        except (OSError, ValueError, KeyError) as e:
+            print("財報查詢暫停:", e); stop = True
+    left = sum(r["f"] == "❔待查" for r in rows)
+    print(f"本次查詢財報 {used} 檔, 尚有 {left} 檔待查")
+
 def analyze(df):
     df = df.dropna(subset=["Close", "Volume"])
     if len(df) < 260:  # 上市櫃不到約一年, 樣本太少
@@ -147,6 +200,8 @@ PAGE = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 input[type=number]{width:70px}.w{overflow-x:auto}table{border-collapse:collapse;width:100%;margin-top:10px}
 td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:nowrap}th{cursor:pointer}</style>
 <h2>台股地板/天花板選股</h2><p id="info"></p><p style="color:#e05555">__WARN__</p>
+<p>體質:✅ 近5年每年獲利、營業現金流為正、每年配息。❔ 尚未查到。✅ 不代表財報一定沒問題。</p>
+<label><input type="checkbox" id="good">只看 ✅</label>
 <label>訊號 <select id="sig"><option value="">不限</option><option value="open">開布林</option><option value="in">處置中</option>
 <option value="back">浪子回頭(近似)</option><option value="again">東山再起(近似)</option></select></label>
 <label>類別 <select id="kind"><option value="stock">個股</option><option value="etf">ETF</option>
@@ -162,14 +217,14 @@ td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:now
 <label><input type="checkbox" id="liq" checked>排除股價5元以下、5日均量500張以下</label>
 <div class="w"><table><thead><tr></tr></thead><tbody></tbody></table></div>
 <script>const D=__DATA__;
-const C=[["code","代號"],["name","名稱"],["close","收盤"],["bias","均線乖離%"],["pos","布林位階"],["dispo","處置"],["floor","地板價"],["ceil","天花板價"],["upper","布林上軌"],["lower","布林下軌"],["pb","%b"],["bw","帶寬%"],["ratio","量比"],["lots","5日均量(張)"]];
+const C=[["f","體質"],["code","代號"],["name","名稱"],["close","收盤"],["bias","均線乖離%"],["pos","布林位階"],["dispo","處置"],["floor","地板價"],["ceil","天花板價"],["upper","布林上軌"],["lower","布林下軌"],["pb","%b"],["bw","帶寬%"],["ratio","量比"],["lots","5日均量(張)"]];
 const L=[["玩股網","https://www.wantgoo.com/stock/"],["鉅亨","https://www.cnyes.com/twstock/"],["股市爆料","https://www.cmoney.tw/forum/stock/"]];
 let key="ratio",dir=-1;const $=i=>document.getElementById(i);
 function draw(){const m=$("mode").value,r=+$("ratio").value;
 const k=$("kind").value;
 const lv=$("ma").value+"_"+$("q").value;D.forEach(s=>[s.bias,s.ceil,s.floor]=s.lv[lv]);
 const g=$("sig").value;
-const a=D.filter(s=>(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:m=="ceil"?s.close>=s.ceil:s.maUp&&s.pos>=0&&s.pos<=5))&&(!$("noDrop").checked||!s.limitDown)
+const a=D.filter(s=>(!$("good").checked||s.f=="✅")&&(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:m=="ceil"?s.close>=s.ceil:s.maUp&&s.pos>=0&&s.pos<=5))&&(!$("noDrop").checked||!s.limitDown)
 &&(!g||(g=="open"?s.open:g=="in"?s.dispo=="處置中":s.dispo==(g=="back"?"處置中":"剛出關")&&s.maUp&&s.pos<=5))&&($("bb").value!="low"||s.close<=s.lower)&&($("bb").value!="up"||s.close>=s.upper)&&(!$("useVol").checked||s.ratio>=r)&&(!$("liq").checked||(s.close>5&&s.lots>500)));
 a.sort((x,y)=>(x[key]>y[key]?1:x[key]<y[key]?-1:0)*dir);
 $("info").textContent="資料日期 "+(D[0]?D[0].date:"-")+",符合 "+a.length+" 檔(共分析 "+D.length+" 檔)";
@@ -190,19 +245,22 @@ def main():
     for i in range(0, len(tickers), 100):
         batch = tickers[i:i + 100]
         print(f"下載中 {i + len(batch)}/{len(tickers)}")
-        data = yf.download(batch, period="5y", group_by="ticker", auto_adjust=True,
+        data = yf.download(batch, start=f"{FIRST_YEAR}-01-01", actions=True, group_by="ticker", auto_adjust=True,
                            progress=False, threads=True)
         for t in batch:
             if t in data.columns.get_level_values(0):
-                r = analyze(data[t])
+                paid = pays_dividend(data[t].dropna(subset=["Close"]))
+                recent = data[t][data[t].index >= pd.Timestamp(date.today() - timedelta(days=5 * 365))]
+                r = analyze(recent)  # 門檻仍用最近 5 年
                 if r:
-                    rows.append({"code": stocks[t][0], "name": stocks[t][1], "etf": is_etf(stocks[t][0]), **r})
+                    rows.append({"code": stocks[t][0], "name": stocks[t][1], "etf": is_etf(stocks[t][0]), "paid": paid, **r})
         time.sleep(1)  # 避免被 Yahoo 限流
     if not rows:
         raise SystemExit("沒有取得任何資料,請稍後再試。")
     latest = max(r["date"] for r in rows)
     fresh = [r for r in rows if r["date"] == latest]  # 排除停牌或缺資料
     print(f"完成: {len(fresh)} 檔, 缺當日資料 {len(stocks) - len(fresh)} 檔")
+    add_health(fresh)
     status, failed = disposals({r["code"] for r in fresh}, latest)
     for r in fresh:
         r["dispo"] = status.get(r["code"], "")
