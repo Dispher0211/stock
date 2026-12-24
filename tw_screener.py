@@ -1,5 +1,5 @@
 """台股地板/天花板選股工具。安裝: pip install yfinance pandas requests  執行: python tw_screener.py"""
-import json, re, ssl, time, webbrowser, urllib.request
+import http.client, json, re, ssl, time, webbrowser, urllib.request
 from datetime import date, timedelta
 from pathlib import Path
 import pandas as pd
@@ -29,7 +29,7 @@ def get_json(url):
     for attempt in range(3):
         try:
             return json.load(urllib.request.urlopen(req, context=ctx, timeout=60))
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:
             print(f"連線失敗({attempt + 1}/3): {url} -> {e}")
             time.sleep(5)
     raise OSError("無法連線: " + url)
