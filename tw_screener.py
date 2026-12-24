@@ -141,6 +141,38 @@ def add_health(rows, limit=140):
     left = sum(r["f"] == "❔待查" for r in rows)
     print(f"本次查詢財報 {used} 檔, 尚有 {left} 檔待查")
 
+def indicators(df):
+    c = df["Close"]
+    o, h, l = (df.get(n, c).fillna(c) for n in ("Open", "High", "Low"))
+    # KD/KDJ (9,3,3)
+    low9, high9 = l.rolling(9).min(), h.rolling(9).max()
+    rsv = ((c - low9) / (high9 - low9) * 100).fillna(50)
+    k = rsv.ewm(alpha=1 / 3, adjust=False).mean()
+    d = k.ewm(alpha=1 / 3, adjust=False).mean()
+    j = 3 * k - 2 * d
+    # RSI (6日)
+    diff = c.diff().fillna(0)
+    up = diff.clip(lower=0).ewm(alpha=1 / 6, adjust=False).mean()
+    all_ = diff.abs().ewm(alpha=1 / 6, adjust=False).mean()
+    rsi = (up / all_ * 100).fillna(50)
+    # MACD (12,26,9)
+    dif = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+    osc = dif - dif.ewm(span=9, adjust=False).mean()
+    # 止跌確認: 收紅且高於昨收、站回5日均線、沒有再破前19日低點
+    stop = c.iloc[-1] > o.iloc[-1] and c.iloc[-1] > c.iloc[-2] and \
+        c.iloc[-1] >= c.iloc[-5:].mean() and l.iloc[-1] > l.iloc[-20:-1].min()
+    return {
+        "stop": bool(stop),
+        "k": round(float(k.iloc[-1]), 1), "d": round(float(d.iloc[-1]), 1),
+        "j": round(float(j.iloc[-1]), 1), "rsi": round(float(rsi.iloc[-1]), 1),
+        "osc": round(float(osc.iloc[-1]), 2),
+        "kdX": bool(k.iloc[-1] > d.iloc[-1] and k.iloc[-2] <= d.iloc[-2]),
+        "jUp": bool(j.iloc[-1] > j.iloc[-2] and j.iloc[-2] < 0),
+        "rsiUp": bool(rsi.iloc[-1] > 30 >= rsi.iloc[-2]),
+        "macdX": bool(osc.iloc[-1] > 0 >= osc.iloc[-2]),
+        "macdUp": bool(osc.iloc[-2] < osc.iloc[-1] <= 0),
+    }
+
 def analyze(df):
     df = df.dropna(subset=["Close", "Volume"])
     if len(df) < 260:  # 上市櫃不到約一年, 樣本太少
@@ -175,6 +207,7 @@ def analyze(df):
                                   round(float(m.iloc[-1] * (1 + hi)), 2),
                                   round(float(m.iloc[-1] * (1 - lo)), 2)]
     return {
+        **indicators(df),
         "lv": levels,
         "open": opening,
         "pos": round(float((close.iloc[-1] - mid) / (2 * sd) * 10), 1) if sd > 0 else 0.0,
@@ -202,6 +235,11 @@ td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:now
 <h2>台股地板/天花板選股</h2><p id="info"></p><p style="color:#e05555">__WARN__</p>
 <p>體質:✅ 近5年每年獲利、營業現金流為正、每年配息。❔ 尚未查到。✅ 不代表財報一定沒問題。</p>
 <label><input type="checkbox" id="good">只看 ✅</label>
+<label><input type="checkbox" id="stop">止跌確認</label>
+<label>KD <select id="fk"><option value="">不限</option><option value="kdX">黃金交叉</option><option value="kLow">K<20</option></select></label>
+<label>KDJ <select id="fj"><option value="">不限</option><option value="jLow">J<0</option><option value="jUp">J由負值回升</option></select></label>
+<label>RSI <select id="fr"><option value="">不限</option><option value="rsiLow">RSI<20</option><option value="rsiUp">向上突破30</option></select></label>
+<label>MACD <select id="fm"><option value="">不限</option><option value="macdX">黃金交叉(柱翻紅)</option><option value="macdUp">綠柱縮短</option></select></label>
 <label>訊號 <select id="sig"><option value="">不限</option><option value="open">開布林</option><option value="in">處置中</option>
 <option value="back">浪子回頭(近似)</option><option value="again">東山再起(近似)</option></select></label>
 <label>類別 <select id="kind"><option value="stock">個股</option><option value="etf">ETF</option>
@@ -217,14 +255,16 @@ td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:now
 <label><input type="checkbox" id="liq" checked>排除股價5元以下、5日均量500張以下</label>
 <div class="w"><table><thead><tr></tr></thead><tbody></tbody></table></div>
 <script>const D=__DATA__;
-const C=[["f","體質"],["code","代號"],["name","名稱"],["close","收盤"],["bias","均線乖離%"],["pos","布林位階"],["dispo","處置"],["floor","地板價"],["ceil","天花板價"],["upper","布林上軌"],["lower","布林下軌"],["pb","%b"],["bw","帶寬%"],["ratio","量比"],["lots","5日均量(張)"]];
+const C=[["f","體質"],["code","代號"],["name","名稱"],["close","收盤"],["bias","均線乖離%"],["pos","布林位階"],["dispo","處置"],["k","K"],["d","D"],["j","J"],["rsi","RSI6"],["osc","MACD柱"],["floor","地板價"],["ceil","天花板價"],["upper","布林上軌"],["lower","布林下軌"],["pb","%b"],["bw","帶寬%"],["ratio","量比"],["lots","5日均量(張)"]];
 const L=[["玩股網","https://www.wantgoo.com/stock/"],["鉅亨","https://www.cnyes.com/twstock/"],["股市爆料","https://www.cmoney.tw/forum/stock/"]];
 let key="ratio",dir=-1;const $=i=>document.getElementById(i);
 function draw(){const m=$("mode").value,r=+$("ratio").value;
 const k=$("kind").value;
 const lv=$("ma").value+"_"+$("q").value;D.forEach(s=>[s.bias,s.ceil,s.floor]=s.lv[lv]);
 const g=$("sig").value;
-const a=D.filter(s=>(!$("good").checked||s.f=="✅")&&(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:m=="ceil"?s.close>=s.ceil:s.maUp&&s.pos>=0&&s.pos<=5))&&(!$("noDrop").checked||!s.limitDown)
+const T={kLow:s=>s.k<20,jLow:s=>s.j<0,rsiLow:s=>s.rsi<20};
+const ok=s=>(!$("stop").checked||s.stop)&&["fk","fj","fr","fm"].every(i=>{const v=$(i).value;return !v||(T[v]?T[v](s):s[v])});
+const a=D.filter(s=>ok(s)&&(!$("good").checked||s.f=="✅")&&(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:m=="ceil"?s.close>=s.ceil:s.maUp&&s.pos>=0&&s.pos<=5))&&(!$("noDrop").checked||!s.limitDown)
 &&(!g||(g=="open"?s.open:g=="in"?s.dispo=="處置中":s.dispo==(g=="back"?"處置中":"剛出關")&&s.maUp&&s.pos<=5))&&($("bb").value!="low"||s.close<=s.lower)&&($("bb").value!="up"||s.close>=s.upper)&&(!$("useVol").checked||s.ratio>=r)&&(!$("liq").checked||(s.close>5&&s.lots>500)));
 a.sort((x,y)=>(x[key]>y[key]?1:x[key]<y[key]?-1:0)*dir);
 $("info").textContent="資料日期 "+(D[0]?D[0].date:"-")+",符合 "+a.length+" 檔(共分析 "+D.length+" 檔)";
