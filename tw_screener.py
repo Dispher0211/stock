@@ -13,7 +13,7 @@ LISTS = [
 def is_etf(code):
     return bool(re.fullmatch(r"00\d{2,4}[A-Z]?", code))
 
-def stock_list():
+def official_list():
     out = {}
     for url, code_key, name_key, suffix in LISTS:
         for row in get_json(url):
@@ -62,7 +62,26 @@ def get_json(url):
     ctx = ssl.create_default_context()
     ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # 官網憑證在新版 Python 會被誤擋
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    return json.load(urllib.request.urlopen(req, context=ctx, timeout=60))
+    for attempt in range(3):
+        try:
+            return json.load(urllib.request.urlopen(req, context=ctx, timeout=60))
+        except (OSError, ValueError) as e:
+            print(f"連線失敗({attempt + 1}/3): {url} -> {e}")
+            time.sleep(5)
+    raise OSError("無法連線: " + url)
+
+def stock_list():
+    try:
+        return official_list()
+    except OSError:
+        print("官方股票清單抓不到, 改用 FinMind")
+    out = {}
+    suffixes = {"twse": ".TW", "tpex": ".TWO"}
+    for row in get_json("https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockInfo")["data"]:
+        code = row["stock_id"]
+        if row["type"] in suffixes and (is_etf(code) or re.fullmatch(r"[1-9]\d{3}", code)):
+            out[code + suffixes[row["type"]]] = (code, row["stock_name"])
+    return out
 
 def analyze(df):
     df = df.dropna(subset=["Close", "Volume"])
@@ -130,13 +149,18 @@ def main():
         keep = set(re.findall(r"\d{4}", watch.read_text(encoding="utf-8-sig")))
         stocks = {t: v for t, v in stocks.items() if v[0] in keep or is_etf(v[0])}
     rows = []
-    listed = twse_history()
+    try:
+        listed = twse_history()
+    except (OSError, SystemExit) as e:
+        print("證交所歷史資料抓不到, 上市股票改用 Yahoo:", e)
+        listed = {}
     for t, (code, name) in stocks.items():
         if t.endswith(".TW") and not is_etf(code) and code in listed:
             r = analyze(listed[code])
             if r:
                 rows.append({"code": code, "name": name, "etf": False, **r})
-    tickers = [t for t in stocks if t.endswith(".TWO") or is_etf(stocks[t][0])]  # 上櫃與ETF用 Yahoo 還原股價
+    tickers = [t for t in stocks  # 上櫃、ETF, 以及證交所抓不到時的上市股票
+               if t.endswith(".TWO") or is_etf(stocks[t][0]) or not listed]
     for i in range(0, len(tickers), 100):
         batch = tickers[i:i + 100]
         print(f"下載中 {i + len(batch)}/{len(tickers)}")
