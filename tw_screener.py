@@ -245,12 +245,15 @@ def main():
     for i in range(0, len(tickers), 100):
         batch = tickers[i:i + 100]
         print(f"下載中 {i + len(batch)}/{len(tickers)}")
-        data = yf.download(batch, start=f"{FIRST_YEAR}-01-01", actions=True, group_by="ticker", auto_adjust=True,
+        data = yf.download(batch, start=f"{FIRST_YEAR}-01-01", actions=True, group_by="ticker", auto_adjust=True, ignore_tz=True,
                            progress=False, threads=True)
         for t in batch:
             if t in data.columns.get_level_values(0):
-                paid = pays_dividend(data[t].dropna(subset=["Close"]))
-                recent = data[t][data[t].index >= pd.Timestamp(date.today() - timedelta(days=5 * 365))]
+                d = data[t].dropna(subset=["Close"])
+                if d.empty or not isinstance(d.index, pd.DatetimeIndex):
+                    continue  # Yahoo 沒給這檔資料
+                paid = pays_dividend(d)
+                recent = d[d.index >= pd.Timestamp(date.today() - timedelta(days=5 * 365))]
                 r = analyze(recent)  # 門檻仍用最近 5 年
                 if r:
                     rows.append({"code": stocks[t][0], "name": stocks[t][1], "etf": is_etf(stocks[t][0]), "paid": paid, **r})
