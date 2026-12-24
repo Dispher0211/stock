@@ -10,12 +10,15 @@ LISTS = [
      "SecuritiesCompanyCode", "CompanyName", ".TWO"),
 ]
 
+def is_etf(code):
+    return bool(re.fullmatch(r"00\d{2,4}[A-Z]?", code))
+
 def stock_list():
     out = {}
     for url, code_key, name_key, suffix in LISTS:
         for row in get_json(url):
             code = row[code_key].strip()
-            if len(code) == 4 and code.isdigit() and code[0] != "0":  # 只留普通股
+            if is_etf(code) or (len(code) == 4 and code.isdigit() and code[0] != "0"):  # 普通股與ETF
                 out[code + suffix] = (code, row[name_key].strip())
     return out
 
@@ -97,6 +100,8 @@ PAGE = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 input[type=number]{width:70px}.w{overflow-x:auto}table{border-collapse:collapse;width:100%;margin-top:10px}
 td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:nowrap}th{cursor:pointer}</style>
 <h2>台股地板/天花板選股</h2><p id="info"></p>
+<label>類別 <select id="kind"><option value="stock">個股</option><option value="etf">ETF</option>
+<option value="all">全部</option></select></label>
 <label>價位 <select id="mode"><option value="floor">地板股(收盤≤地板價)</option>
 <option value="ceil">天花板股(收盤≥天花板價)</option><option value="all">不限</option></select></label>
 <label>布林通道 <select id="bb"><option value="">不限</option><option value="low">收盤≤下軌</option>
@@ -109,7 +114,8 @@ const C=[["code","代號"],["name","名稱"],["close","收盤"],["bias","月線�
 const L=[["玩股網","https://www.wantgoo.com/stock/"],["鉅亨","https://www.cnyes.com/twstock/"],["股市爆料","https://www.cmoney.tw/forum/stock/"]];
 let key="ratio",dir=-1;const $=i=>document.getElementById(i);
 function draw(){const m=$("mode").value,r=+$("ratio").value;
-const a=D.filter(s=>(m=="all"||(m=="floor"?s.close<=s.floor:s.close>=s.ceil))&&($("bb").value!="low"||s.close<=s.lower)&&($("bb").value!="up"||s.close>=s.upper)&&(!$("useVol").checked||s.ratio>=r)&&(!$("liq").checked||(s.close>5&&s.lots>500)));
+const k=$("kind").value;
+const a=D.filter(s=>(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:s.close>=s.ceil))&&($("bb").value!="low"||s.close<=s.lower)&&($("bb").value!="up"||s.close>=s.upper)&&(!$("useVol").checked||s.ratio>=r)&&(!$("liq").checked||(s.close>5&&s.lots>500)));
 a.sort((x,y)=>(x[key]>y[key]?1:x[key]<y[key]?-1:0)*dir);
 $("info").textContent="資料日期 "+(D[0]?D[0].date:"-")+",符合 "+a.length+" 檔(共分析 "+D.length+" 檔)";
 document.querySelector("tbody").innerHTML=a.map(s=>"<tr>"+C.map(c=>"<td>"+s[c[0]]+"</td>").join("")+"<td>"+L.map(l=>'<a target="_blank" href="'+l[1]+s.code+'">'+l[0]+"</a>").join(" ")+"</td></tr>").join("");}
@@ -122,15 +128,15 @@ def main():
     watch = Path(__file__).with_name("watchlist.txt")  # 選用: 只分析清單內的股票
     if watch.exists():
         keep = set(re.findall(r"\d{4}", watch.read_text(encoding="utf-8-sig")))
-        stocks = {t: v for t, v in stocks.items() if v[0] in keep}
+        stocks = {t: v for t, v in stocks.items() if v[0] in keep or is_etf(v[0])}
     rows = []
     listed = twse_history()
     for t, (code, name) in stocks.items():
-        if t.endswith(".TW") and code in listed:
+        if t.endswith(".TW") and not is_etf(code) and code in listed:
             r = analyze(listed[code])
             if r:
-                rows.append({"code": code, "name": name, **r})
-    tickers = [t for t in stocks if t.endswith(".TWO")]  # 上櫃用 Yahoo
+                rows.append({"code": code, "name": name, "etf": False, **r})
+    tickers = [t for t in stocks if t.endswith(".TWO") or is_etf(stocks[t][0])]  # 上櫃與ETF用 Yahoo 還原股價
     for i in range(0, len(tickers), 100):
         batch = tickers[i:i + 100]
         print(f"下載中 {i + len(batch)}/{len(tickers)}")
@@ -140,13 +146,13 @@ def main():
             if t in data.columns.get_level_values(0):
                 r = analyze(data[t])
                 if r:
-                    rows.append({"code": stocks[t][0], "name": stocks[t][1], **r})
+                    rows.append({"code": stocks[t][0], "name": stocks[t][1], "etf": is_etf(stocks[t][0]), **r})
         time.sleep(1)  # 避免被 Yahoo 限流
     if not rows:
         raise SystemExit("沒有取得任何資料,請稍後再試。")
     latest = max(r["date"] for r in rows)
     fresh = [r for r in rows if r["date"] == latest]  # 排除停牌或缺資料
-    print(f"完成: {len(fresh)} 檔, 缺當日資料 {len(tickers) - len(fresh)} 檔")
+    print(f"完成: {len(fresh)} 檔, 缺當日資料 {len(stocks) - len(fresh)} 檔")
     out = Path(__file__).with_name("result.html").resolve()
     out.write_text(PAGE.replace("__DATA__", json.dumps(fresh, ensure_ascii=False)), encoding="utf-8")
     webbrowser.open(out.as_uri())
