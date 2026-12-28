@@ -173,6 +173,19 @@ def indicators(df):
         "macdUp": bool(osc.iloc[-2] < osc.iloc[-1] <= 0),
     }
 
+def ways(df):
+    """方式二、三的訊號, 以及方式四用的 12-1 動能(條件同 backtest.py)"""
+    c = df["Close"]
+    low = df.get("Low", c).fillna(c)
+    ma20, ma60 = c.rolling(20).mean(), c.rolling(60).mean()
+    avg = df["Volume"].iloc[-21:-1].mean()
+    w2 = c.iloc[-1] > c.iloc[-61:-1].max() and df["Volume"].iloc[-1] >= 1.5 * avg
+    w3 = (ma60.iloc[-1] > ma60.iloc[-21] and c.iloc[-1] > ma60.iloc[-1]
+          and low.iloc[-1] <= ma20.iloc[-1] * 1.01 and c.iloc[-1] >= ma20.iloc[-1]
+          and c.iloc[-1] > c.iloc[-2])
+    return {"w2": bool(w2), "w3": bool(w3), "w4": False,
+            "mom": round(float(c.iloc[-22] / c.iloc[-253] - 1) * 100, 1)}
+
 def analyze(df):
     df = df.dropna(subset=["Close", "Volume"])
     if len(df) < 260:  # 上市櫃不到約一年, 樣本太少
@@ -205,9 +218,11 @@ def analyze(df):
                 return None
             levels[f"{n}_{q}"] = [round(float(b.iloc[-1]) * 100, 2),
                                   round(float(m.iloc[-1] * (1 + hi)), 2),
-                                  round(float(m.iloc[-1] * (1 - lo)), 2)]
+                                  round(float(m.iloc[-1] * (1 - lo)), 2),
+                                  bool((close.iloc[-5:] <= m.iloc[-5:] * (1 - lo)).any())]  # 近5日碰過地板
     return {
         **indicators(df),
+        **ways(df),
         "lv": levels,
         "open": opening,
         "pos": round(float((close.iloc[-1] - mid) / (2 * sd) * 10), 1) if sd > 0 else 0.0,
@@ -234,6 +249,9 @@ input[type=number]{width:70px}.w{overflow-x:auto}table{border-collapse:collapse;
 td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:nowrap}th{cursor:pointer}</style>
 <h2>台股地板/天花板選股</h2><p id="info"></p><p style="color:#e05555">__WARN__</p>
 <p>體質:✅ 近5年每年獲利、營業現金流為正、每年配息。❔ 尚未查到。✅ 不代表財報一定沒問題。</p>
+<p><label><b>選股方式</b> <select id="way"><option value="1">方式一 地板股+放大量</option>
+<option value="1b">方式一B 觸地板後止跌</option><option value="w2">方式二 突破60日新高</option>
+<option value="w3">方式三 季線向上拉回月線</option><option value="w4">方式四 動能前20名</option></select></label></p>
 <label><input type="checkbox" id="good">只看 ✅</label>
 <label><input type="checkbox" id="stop">止跌確認</label>
 <label>KD <select id="fk"><option value="">不限</option><option value="kdX">黃金交叉</option><option value="kLow">K<20</option></select></label>
@@ -247,7 +265,7 @@ td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:now
 <label>均線 <select id="ma"><option value="20">月線(20日)</option><option value="60">季線(60日)</option></select></label>
 <label>門檻百分位 <select id="q"><option>95</option><option>96</option><option>97</option></select></label>
 <label>價位 <select id="mode"><option value="floor">地板股(收盤≤地板價)</option>
-<option value="ceil">天花板股(收盤≥天花板價)</option><option value="near">月線向上且位階0~5</option><option value="all">不限</option></select></label>
+<option value="ceil">天花板股(收盤≥天花板價)</option><option value="hit">近5日曾觸地板</option><option value="near">月線向上且位階0~5</option><option value="all">不限</option></select></label>
 <label><input type="checkbox" id="noDrop" checked>排除跌停</label>
 <label>布林通道 <select id="bb"><option value="">不限</option><option value="low">收盤≤下軌</option>
 <option value="up">收盤≥上軌</option></select></label>
@@ -255,22 +273,28 @@ td,th{border-bottom:1px solid #8884;padding:6px;text-align:right;white-space:now
 <label><input type="checkbox" id="liq" checked>排除股價5元以下、5日均量500張以下</label>
 <div class="w"><table><thead><tr></tr></thead><tbody></tbody></table></div>
 <script>const D=__DATA__;
-const C=[["f","體質"],["code","代號"],["name","名稱"],["close","收盤"],["bias","均線乖離%"],["pos","布林位階"],["dispo","處置"],["k","K"],["d","D"],["j","J"],["rsi","RSI6"],["osc","MACD柱"],["floor","地板價"],["ceil","天花板價"],["upper","布林上軌"],["lower","布林下軌"],["pb","%b"],["bw","帶寬%"],["ratio","量比"],["lots","5日均量(張)"]];
+const C=[["f","體質"],["code","代號"],["name","名稱"],["close","收盤"],["bias","均線乖離%"],["pos","布林位階"],["dispo","處置"],["k","K"],["d","D"],["j","J"],["rsi","RSI6"],["osc","MACD柱"],["floor","地板價"],["ceil","天花板價"],["upper","布林上軌"],["lower","布林下軌"],["pb","%b"],["bw","帶寬%"],["ratio","量比"],["mom","12-1月漲幅%"],["lots","5日均量(張)"]];
 const L=[["玩股網","https://www.wantgoo.com/stock/"],["鉅亨","https://www.cnyes.com/twstock/"],["股市爆料","https://www.cmoney.tw/forum/stock/"]];
 let key="ratio",dir=-1;const $=i=>document.getElementById(i);
 function draw(){const m=$("mode").value,r=+$("ratio").value;
 const k=$("kind").value;
-const lv=$("ma").value+"_"+$("q").value;D.forEach(s=>[s.bias,s.ceil,s.floor]=s.lv[lv]);
+const lv=$("ma").value+"_"+$("q").value;D.forEach(s=>[s.bias,s.ceil,s.floor,s.hit]=s.lv[lv]);
 const g=$("sig").value;
 const T={kLow:s=>s.k<20,jLow:s=>s.j<0,rsiLow:s=>s.rsi<20};
 const ok=s=>(!$("stop").checked||s.stop)&&["fk","fj","fr","fm"].every(i=>{const v=$(i).value;return !v||(T[v]?T[v](s):s[v])});
-const a=D.filter(s=>ok(s)&&(!$("good").checked||s.f=="✅")&&(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:m=="ceil"?s.close>=s.ceil:s.maUp&&s.pos>=0&&s.pos<=5))&&(!$("noDrop").checked||!s.limitDown)
+const w=$("way").value;
+const a=D.filter(s=>(w[0]!="w"||s[w])&&ok(s)&&(!$("good").checked||s.f=="✅")&&(k=="all"||s.etf==(k=="etf"))&&(m=="all"||(m=="floor"?s.close<=s.floor:m=="hit"?s.hit:m=="ceil"?s.close>=s.ceil:s.maUp&&s.pos>=0&&s.pos<=5))&&(!$("noDrop").checked||!s.limitDown)
 &&(!g||(g=="open"?s.open:g=="in"?s.dispo=="處置中":s.dispo==(g=="back"?"處置中":"剛出關")&&s.maUp&&s.pos<=5))&&($("bb").value!="low"||s.close<=s.lower)&&($("bb").value!="up"||s.close>=s.upper)&&(!$("useVol").checked||s.ratio>=r)&&(!$("liq").checked||(s.close>5&&s.lots>500)));
 a.sort((x,y)=>(x[key]>y[key]?1:x[key]<y[key]?-1:0)*dir);
 $("info").textContent="資料日期 "+(D[0]?D[0].date:"-")+",符合 "+a.length+" 檔(共分析 "+D.length+" 檔)";
 document.querySelector("tbody").innerHTML=a.map(s=>"<tr>"+C.map(c=>"<td>"+s[c[0]]+"</td>").join("")+"<td>"+L.map(l=>'<a target="_blank" href="'+l[1]+s.code+'">'+l[0]+"</a>").join(" ")+"</td></tr>").join("");}
 document.querySelector("thead tr").append(...C.map(c=>{const h=document.createElement("th");h.textContent=c[1];h.onclick=()=>{dir=key==c[0]?-dir:-1;key=c[0];draw()};return h}),Object.assign(document.createElement("th"),{textContent:"查詢"}));
 document.querySelectorAll("input,select").forEach(e=>e.oninput=draw);
+$("way").oninput=()=>{const w=$("way").value;
+["sig","bb","fk","fj","fr","fm"].forEach(i=>$(i).value="");
+$("kind").value="stock";$("mode").value=w=="1"?"floor":w=="1b"?"hit":"all";
+$("useVol").checked=w=="1";$("ratio").value="2";$("stop").checked=w=="1b";$("noDrop").checked=w[0]!="w";$("liq").checked=true;
+key=w=="w4"?"mom":"ratio";dir=-1;draw()};
 $("sig").oninput=()=>{if($("sig").value){$("mode").value="all";$("useVol").checked=$("sig").value=="open"}draw()};draw();</script></html>"""
 
 def main():
@@ -303,6 +327,10 @@ def main():
     latest = max(r["date"] for r in rows)
     fresh = [r for r in rows if r["date"] == latest]  # 排除停牌或缺資料
     print(f"完成: {len(fresh)} 檔, 缺當日資料 {len(stocks) - len(fresh)} 檔")
+    ranked = sorted((r for r in fresh if not r["etf"] and r["close"] > 5 and r["lots"] > 500),
+                    key=lambda r: -r["mom"])
+    for r in ranked[:20]:
+        r["w4"] = True
     add_health(fresh)
     status, failed = disposals({r["code"] for r in fresh}, latest)
     for r in fresh:
