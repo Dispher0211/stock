@@ -186,6 +186,15 @@ def ways(df):
     return {"w2": bool(w2), "w3": bool(w3), "w4": False,
             "mom": round(float(c.iloc[-22] / c.iloc[-253] - 1) * 100, 1)}
 
+def data_date(prices, total):
+    """回傳 (八成以上股票都有資料的最新日期, 任一股票的最新日期)"""
+    last = pd.Series([d.index[-1] for d in prices.values()])
+    days = sorted(last.unique(), reverse=True)
+    for day in days:
+        if (last >= day).sum() >= 0.8 * total:
+            return pd.Timestamp(day), pd.Timestamp(days[0])
+    raise SystemExit(f"只抓到 {len(prices)}/{total} 檔股價, 不更新網頁(保留上次結果), 請稍後再執行。")
+
 def analyze(df):
     df = df.dropna(subset=["Close", "Volume"])
     if len(df) < 260:  # 上市櫃不到約一年, 樣本太少
@@ -304,7 +313,7 @@ def main():
     if watch.exists():
         keep = set(re.findall(r"\d{4}", watch.read_text(encoding="utf-8-sig")))
         stocks = {t: v for t, v in stocks.items() if v[0] in keep or is_etf(v[0])}
-    rows = []
+    rows, prices = [], {}
     tickers = list(stocks)
     for i in range(0, len(tickers), 100):
         batch = tickers[i:i + 100]
@@ -314,17 +323,22 @@ def main():
         for t in batch:
             if t in data.columns.get_level_values(0):
                 d = data[t].dropna(subset=["Close"])
-                if d.empty or not isinstance(d.index, pd.DatetimeIndex):
-                    continue  # Yahoo 沒給這檔資料
-                paid = pays_dividend(d)
-                recent = d[d.index >= pd.Timestamp(date.today() - timedelta(days=5 * 365))]
-                r = analyze(recent)  # 門檻仍用最近 5 年
-                if r:
-                    rows.append({"code": stocks[t][0], "name": stocks[t][1], "etf": is_etf(stocks[t][0]), "paid": paid, **r})
+                if not d.empty and isinstance(d.index, pd.DatetimeIndex):
+                    prices[t] = d
         time.sleep(1)  # 避免被 Yahoo 限流
+    target, newest = data_date(prices, len(stocks))
+    for t, d in prices.items():
+        d = d[d.index <= target]  # 所有股票統一算到同一天
+        if d.empty:
+            continue
+        paid = pays_dividend(d)
+        recent = d[d.index >= pd.Timestamp(date.today() - timedelta(days=5 * 365))]
+        r = analyze(recent)  # 門檻仍用最近 5 年
+        if r:
+            rows.append({"code": stocks[t][0], "name": stocks[t][1], "etf": is_etf(stocks[t][0]), "paid": paid, **r})
     if not rows:
         raise SystemExit("沒有取得任何資料,請稍後再試。")
-    latest = max(r["date"] for r in rows)
+    latest = str(target.date())
     fresh = [r for r in rows if r["date"] == latest]  # 排除停牌或缺資料
     print(f"完成: {len(fresh)} 檔, 缺當日資料 {len(stocks) - len(fresh)} 檔")
     ranked = sorted((r for r in fresh if not r["etf"] and r["close"] > 5 and r["lots"] > 500),
@@ -336,6 +350,8 @@ def main():
     for r in fresh:
         r["dispo"] = status.get(r["code"], "")
     warn = "、".join(failed) + "處置名單沒有抓到資料, 處置相關篩選不完整" if failed else ""
+    if newest > target:
+        warn += f" {newest.date()} 的股價 Yahoo 尚未更新完整, 目前顯示 {latest} 的結果"
     print(warn or f"處置名單: {len(status)} 檔")
     out = Path(__file__).with_name("result.html").resolve()
     out.write_text(PAGE.replace("__WARN__", warn).replace("__DATA__", json.dumps(fresh, ensure_ascii=False)), encoding="utf-8")
