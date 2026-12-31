@@ -1,9 +1,13 @@
 name: daily-screener
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "17 10 * * 1-5"   # 台灣時間週一至週五 18:17
-    - cron: "17 14 * * 1-5"   # 22:17 再跑一次, 補 Yahoo 較晚更新的資料
+  schedule:   # 時間為 UTC; GitHub 常延遲, 多排幾次
+    - cron: "17 7 * * 1-5"    # 台灣 15:17
+    - cron: "17 10 * * 1-5"   # 台灣 18:17
+    - cron: "17 14 * * 1-5"   # 台灣 22:17
+concurrency:
+  group: daily-screener
+  cancel-in-progress: false
 permissions:
   contents: read
   pages: write
@@ -11,7 +15,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 60
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
